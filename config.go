@@ -21,6 +21,7 @@ type Route struct {
 	Auth           Auth   `json:"auth"`
 	RateLimitPerMin int   `json:"rate_limit_per_min"`
 	Retry          int    `json:"retry"`
+	TimeoutMs      int    `json:"timeout_ms"`
 	Upstreams      []string `json:"upstreams"`
 	AddHeaders     map[string]string `json:"add_headers"`
 	RemoveHeaders  []string `json:"remove_headers"`
@@ -34,6 +35,7 @@ type Auth struct {
 	Key   string `json:"key"`   // header name for apikey
 	User  string `json:"user"`
 	Pass  string `json:"pass"`
+	Secret string `json:"secret"`
 }
 
 func loadConfig(path string) (*Config, error) {

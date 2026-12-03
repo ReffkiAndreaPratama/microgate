@@ -2,6 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -121,6 +126,11 @@ func checkAuth(r *http.Request, a Auth) bool {
 	case "basic":
 		u, p, ok := r.BasicAuth()
 		return ok && u == a.User && p == a.Pass
+	case "jwt":
+		h := r.Header.Get("Authorization")
+		tok := strings.TrimPrefix(strings.TrimPrefix(h, "Bearer "), "bearer ")
+		if tok == "" { tok = r.URL.Query().Get("token") }
+		return verifyJWT(tok, a.Secret)
 	}
 	return false
 }
@@ -192,7 +202,14 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, route *Route, re
 		req := r.Clone(r.Context())
 		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		req.ContentLength = int64(len(bodyBytes))
-		proxy.ServeHTTP(rec, req)
+		if route.TimeoutMs > 0 {
+			ctx, cancel := context.WithTimeout(req.Context(), time.Duration(route.TimeoutMs)*time.Millisecond)
+			req = req.WithContext(ctx)
+			proxy.ServeHTTP(rec, req)
+			cancel()
+		} else {
+			proxy.ServeHTTP(rec, req)
+		}
 		if rec.status < 500 || i == attempts-1 {
 			if rec.status >= 500 {
 				g.errs.Add(1)
@@ -279,4 +296,25 @@ func itoaU(n uint64) string {
 	i := len(b)
 	for n > 0 { i--; b[i] = byte('0' + n%10); n /= 10 }
 	return string(b[i:])
+}
+
+func verifyJWT(token, secret string) bool {
+	if token == "" || secret == "" { return false }
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 { return false }
+	// verify HS256 signature
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(expected), []byte(parts[2])) { return false }
+	// not expired
+	if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+		var claims map[string]any
+		if json.Unmarshal(payload, &claims) == nil {
+			if exp, ok := claims["exp"].(float64); ok {
+				if int64(exp) < time.Now().Unix() { return false }
+			}
+		}
+	}
+	return true
 }
