@@ -1,0 +1,15 @@
+{
+  "listen": "127.0.0.1:8080",
+  "health": "/health",
+  "routes": [
+    {
+      "name": "api",
+      "path": "/api",
+      "upstream": "http://127.0.0.1:9000",
+      "strip_prefix": true,
+      "auth": { "type": "bearer", "token": "secret" },
+      "rate_limit_per_min": 100,
+      "retry": 1
+    }
+  ]
+}
