@@ -10,6 +10,7 @@ type Config struct {
 	Listen string  `json:"listen"`
 	Routes []Route `json:"routes"`
 	Health string  `json:"health"`
+	ReloadIntervalMs int `json:"reload_interval_ms"`
 }
 
 // Route.
@@ -22,6 +23,8 @@ type Route struct {
 	RateLimitPerMin int   `json:"rate_limit_per_min"`
 	Retry          int    `json:"retry"`
 	TimeoutMs      int    `json:"timeout_ms"`
+	HealthCheckPath string `json:"health_check_path"`
+	HealthCheckIntervalMs int `json:"health_check_interval_ms"`
 	Upstreams      []string `json:"upstreams"`
 	AddHeaders     map[string]string `json:"add_headers"`
 	RemoveHeaders  []string `json:"remove_headers"`

@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"time"
 	"fmt"
 	"net/http"
 	"os"
@@ -28,11 +29,24 @@ func main() {
 	}
 
 	gw := NewGateway(cfg)
+	// hot-reload config
+	go watchReload(gw, *configPath)
 	handler := gosta.Chain(gosta.Recover(), gosta.LogRequests())(gw)
 
 	fmt.Println("MicroGate listening on", cfg.Listen, "routes:", len(cfg.Routes))
 	if err := http.ListenAndServe(cfg.Listen, handler); err != nil {
 		fmt.Fprintln(os.Stderr, "server error:", err)
 		os.Exit(1)
+	}
+}
+
+func watchReload(gw *Gateway, configPath string) {
+	interval := 2000
+	for {
+		time.Sleep(time.Duration(interval) * time.Millisecond)
+		if c, err := loadConfig(configPath); err == nil {
+			if c.ReloadIntervalMs > 0 { interval = c.ReloadIntervalMs }
+			gw.UpdateConfig(c)
+		}
 	}
 }

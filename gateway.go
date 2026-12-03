@@ -19,13 +19,14 @@ import (
 
 // Gateway.
 type Gateway struct {
-	cfg     *Config
+	cfg     atomic.Pointer[Config]
 	mu      sync.Mutex
 	windows map[string]*window // rate-limit per key+route
 	rr      uint64
 	reqs    atomic.Uint64
 	errs    atomic.Uint64
 	limited atomic.Uint64
+	healthy sync.Map // routeName|upstream -> bool
 }
 
 type window struct {
@@ -34,8 +35,14 @@ type window struct {
 }
 
 func NewGateway(cfg *Config) *Gateway {
-	return &Gateway{cfg: cfg, windows: map[string]*window{}}
+	g := &Gateway{windows: map[string]*window{}}
+	g.cfg.Store(cfg)
+	go g.startHealthChecks()
+	return g
 }
+
+// UpdateConfig hot-reloads configuration.
+func (g *Gateway) UpdateConfig(cfg *Config) { g.cfg.Store(cfg) }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.reqs.Add(1)
@@ -47,7 +54,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// health
-	if r.URL.Path == g.cfg.Health {
+	if r.URL.Path == g.cfg.Load().Health {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"microgate"}`))
@@ -84,8 +91,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) matchRoute(path string) (*Route, string) {
 	var best *Route
 	var bestRest string
-	for i := range g.cfg.Routes {
-		rt := &g.cfg.Routes[i]
+	for i := range g.cfg.Load().Routes {
+		rt := &g.cfg.Load().Routes[i]
 		prefix := strings.TrimSuffix(rt.Path, "/")
 		if prefix == "" {
 			prefix = "/"
@@ -149,12 +156,7 @@ func (g *Gateway) allow(key string, perMin int) bool {
 }
 
 func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, route *Route, rest string) {
-	upstreamStr := route.Upstream
-	if len(route.Upstreams) > 0 {
-		// round-robin load balancing
-		n := atomic.AddUint64(&g.rr, 1)
-		upstreamStr = route.Upstreams[int(n-1)%len(route.Upstreams)]
-	}
+	upstreamStr := g.getUpstream(route)
 	target, err := url.Parse(upstreamStr)
 	if err != nil {
 		g.errs.Add(1)
@@ -317,4 +319,61 @@ func verifyJWT(token, secret string) bool {
 		}
 	}
 	return true
+}
+
+func (g *Gateway) getUpstream(route *Route) string {
+	// gather candidates
+	var candidates []string
+	if route.Upstream != "" { candidates = append(candidates, route.Upstream) }
+	candidates = append(candidates, route.Upstreams...)
+	// filter healthy
+	var healthyList []string
+	for _, u := range candidates {
+		if g.isHealthy(route.Name, u) { healthyList = append(healthyList, u) }
+	}
+	if len(healthyList) == 0 { healthyList = candidates }
+	if len(healthyList) == 0 { return route.Upstream }
+	n := atomic.AddUint64(&g.rr, 1)
+	return healthyList[int(n-1)%len(healthyList)]
+}
+
+func (g *Gateway) isHealthy(name, upstream string) bool {
+	if v, ok := g.healthy.Load(name + "|" + upstream); ok { return v.(bool) }
+	return true
+}
+
+func (g *Gateway) startHealthChecks() {
+	client := &http.Client{Timeout: 2 * time.Second}
+	for {
+		time.Sleep(2 * time.Second)
+		cfg := g.cfg.Load()
+		if cfg == nil {
+			continue
+		}
+		interval := 5000
+		for _, route := range cfg.Routes {
+			path := route.HealthCheckPath
+			if path == "" {
+				continue
+			}
+			if route.HealthCheckIntervalMs > 0 {
+				interval = route.HealthCheckIntervalMs
+			}
+			upstreams := append([]string{}, route.Upstreams...)
+			if route.Upstream != "" {
+				upstreams = append([]string{route.Upstream}, upstreams...)
+			}
+			for _, u := range upstreams {
+				url := strings.TrimSuffix(u, "/") + path
+				resp, err := client.Get(url)
+				ok := err == nil && resp != nil && resp.StatusCode < 500
+				if resp != nil {
+					resp.Body.Close()
+				}
+				g.healthy.Store(route.Name+"|"+u, ok)
+			}
+		}
+		_ = interval
+		time.Sleep(3 * time.Second)
+	}
 }
