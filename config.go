@@ -21,6 +21,10 @@ type Route struct {
 	Auth           Auth   `json:"auth"`
 	RateLimitPerMin int   `json:"rate_limit_per_min"`
 	Retry          int    `json:"retry"`
+	Upstreams      []string `json:"upstreams"`
+	AddHeaders     map[string]string `json:"add_headers"`
+	RemoveHeaders  []string `json:"remove_headers"`
+	RewritePath    string `json:"rewrite_path"`
 }
 
 // Auth.

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"net/http"
+	"sync/atomic"
 	"net/http/httputil"
 	"net/url"
 	"strings"
@@ -14,6 +17,10 @@ type Gateway struct {
 	cfg     *Config
 	mu      sync.Mutex
 	windows map[string]*window // rate-limit per key+route
+	rr      uint64
+	reqs    atomic.Uint64
+	errs    atomic.Uint64
+	limited atomic.Uint64
 }
 
 type window struct {
@@ -26,6 +33,14 @@ func NewGateway(cfg *Config) *Gateway {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.reqs.Add(1)
+	// metrics
+	if r.URL.Path == "/metrics" {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(g.metrics()))
+		return
+	}
 	// health
 	if r.URL.Path == g.cfg.Health {
 		w.Header().Set("Content-Type", "application/json")
@@ -124,8 +139,15 @@ func (g *Gateway) allow(key string, perMin int) bool {
 }
 
 func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, route *Route, rest string) {
-	target, err := url.Parse(route.Upstream)
+	upstreamStr := route.Upstream
+	if len(route.Upstreams) > 0 {
+		// round-robin load balancing
+		n := atomic.AddUint64(&g.rr, 1)
+		upstreamStr = route.Upstreams[int(n-1)%len(route.Upstreams)]
+	}
+	target, err := url.Parse(upstreamStr)
 	if err != nil {
+		g.errs.Add(1)
 		http.Error(w, "bad upstream", http.StatusBadGateway)
 		return
 	}
@@ -135,28 +157,46 @@ func (g *Gateway) proxy(w http.ResponseWriter, r *http.Request, route *Route, re
 		retries = 0
 	}
 
+	// read body once so it can be replayed across retries
+	bodyBytes, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+
 	proxy := &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
 			req.URL.Scheme = target.Scheme
 			req.URL.Host = target.Host
-			req.URL.Path = singleJoin(target.Path, rest)
+			path := rest
+			if route.RewritePath != "" {
+				path = route.RewritePath
+			}
+			req.URL.Path = singleJoin(target.Path, path)
 			req.Host = target.Host
-			// preserve query
 			if r.URL.RawQuery != "" {
 				req.URL.RawQuery = r.URL.RawQuery
 			}
 			req.Header.Set("X-Forwarded-Host", r.Host)
 			req.Header.Set("X-Forwarded-For", clientIP(r))
 			req.Header.Set("X-Forwarded-Proto", scheme(r))
+			for _, h := range route.RemoveHeaders {
+				req.Header.Del(h)
+			}
+			for k, v := range route.AddHeaders {
+				req.Header.Set(k, v)
+			}
 		},
 	}
 
 	attempts := retries + 1
 	for i := 0; i < attempts; i++ {
 		rec := &retryRecorder{ResponseWriter: w, header: http.Header{}}
-		// clone body for retry
-		proxy.ServeHTTP(rec, r)
+		req := r.Clone(r.Context())
+		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		req.ContentLength = int64(len(bodyBytes))
+		proxy.ServeHTTP(rec, req)
 		if rec.status < 500 || i == attempts-1 {
+			if rec.status >= 500 {
+				g.errs.Add(1)
+			}
 			rec.flush(w)
 			return
 		}
@@ -225,4 +265,18 @@ func scheme(r *http.Request) string {
 		return "https"
 	}
 	return "http"
+}
+
+func (g *Gateway) metrics() string {
+	return "microgate_requests_total " + itoaU(g.reqs.Load()) + "\n" +
+		"microgate_errors_total " + itoaU(g.errs.Load()) + "\n" +
+		"microgate_rate_limited_total " + itoaU(g.limited.Load()) + "\n"
+}
+
+func itoaU(n uint64) string {
+	if n == 0 { return "0" }
+	var b [20]byte
+	i := len(b)
+	for n > 0 { i--; b[i] = byte('0' + n%10); n /= 10 }
+	return string(b[i:])
 }
