@@ -11,6 +11,9 @@ type Config struct {
 	Routes []Route `json:"routes"`
 	Health string  `json:"health"`
 	ReloadIntervalMs int `json:"reload_interval_ms"`
+	RateLimitStore string `json:"rate_limit_store"`
+	RateLimitDir   string `json:"rate_limit_dir"`
+	TLS TLSConfig `json:"tls"`
 }
 
 // Route.
@@ -29,6 +32,16 @@ type Route struct {
 	AddHeaders     map[string]string `json:"add_headers"`
 	RemoveHeaders  []string `json:"remove_headers"`
 	RewritePath    string `json:"rewrite_path"`
+}
+
+// TLSConfig.
+type TLSConfig struct {
+	Enabled bool `json:"enabled"`
+	CertFile string `json:"cert_file"`
+	KeyFile string `json:"key_file"`
+	ClientCAFile string `json:"client_ca_file"`
+	RequireClientCert bool `json:"require_client_cert"`
+	MinVersion string `json:"min_version"` // "1.2"|"1.3"
 }
 
 // Auth.

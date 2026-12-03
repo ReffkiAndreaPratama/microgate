@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"net/http/httputil"
 	"net/url"
@@ -27,6 +28,7 @@ type Gateway struct {
 	errs    atomic.Uint64
 	limited atomic.Uint64
 	healthy sync.Map // routeName|upstream -> bool
+	rl      RateLimitStore
 }
 
 type window struct {
@@ -37,6 +39,14 @@ type window struct {
 func NewGateway(cfg *Config) *Gateway {
 	g := &Gateway{windows: map[string]*window{}}
 	g.cfg.Store(cfg)
+	// rate limit store
+	if cfg.RateLimitStore == "file" {
+		dir := cfg.RateLimitDir
+		if dir == "" { dir = os.TempDir() + "/microgate-rl" }
+		g.rl = newFileRateLimit(dir)
+	} else {
+		g.rl = newMemoryRateLimit()
+	}
 	go g.startHealthChecks()
 	return g
 }
@@ -143,6 +153,9 @@ func checkAuth(r *http.Request, a Auth) bool {
 }
 
 func (g *Gateway) allow(key string, perMin int) bool {
+	if g.rl != nil {
+		return g.rl.Allow(key, perMin)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()

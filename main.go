@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
 	"time"
 	"fmt"
@@ -33,8 +35,23 @@ func main() {
 	go watchReload(gw, *configPath)
 	handler := gosta.Chain(gosta.Recover(), gosta.LogRequests())(gw)
 
-	fmt.Println("MicroGate listening on", cfg.Listen, "routes:", len(cfg.Routes))
-	if err := http.ListenAndServe(cfg.Listen, handler); err != nil {
+	fmt.Println("MicroGate listening on", cfg.Listen, "routes:", len(cfg.Routes), "tls:", cfg.TLS.Enabled)
+	server := &http.Server{Addr: cfg.Listen, Handler: handler}
+	if cfg.TLS.Enabled {
+		tlsConf := &tls.Config{MinVersion: tls.VersionTLS12}
+		if cfg.TLS.MinVersion == "1.3" { tlsConf.MinVersion = tls.VersionTLS13 }
+		if cfg.TLS.ClientCAFile != "" {
+			pool := x509.NewCertPool()
+			if pem, e := os.ReadFile(cfg.TLS.ClientCAFile); e == nil { pool.AppendCertsFromPEM(pem) }
+			tlsConf.ClientCAs = pool
+			if cfg.TLS.RequireClientCert { tlsConf.ClientAuth = tls.RequireAndVerifyClientCert } else { tlsConf.ClientAuth = tls.VerifyClientCertIfGiven }
+		}
+		server.TLSConfig = tlsConf
+		err = server.ListenAndServeTLS(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+	} else {
+		err = server.ListenAndServe()
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "server error:", err)
 		os.Exit(1)
 	}
